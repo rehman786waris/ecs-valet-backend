@@ -10,7 +10,7 @@ const RecycleReport = require("../models/reports/recycleReport.model");
 const ServiceAlertLog = require("../models/reports/serviceAlertLog.model");
 const TaskLog = require("../models/reports/taskLog.model");
 const Task = require("../models/tasks/task.model");
-const EmployeeClockLog = require("../models/reports/employeeClockLog.model");
+const EmployeeClockLog = require("../models/employees/employeeClockLogs.model");
 const Property = require("../models/properties/property.model");
 const PropertyCheckLog = require("../models/reports/propertyCheckLog.model");
 const QrScanLog = require("../models/properties/qrScanLog.model");
@@ -976,6 +976,17 @@ exports.serviceReport = async (req, res) => {
       };
     }
 
+    const propertyIdsForReport = await resolvePropertyIdsForReport(req);
+    const binMatch = {
+      status: "Active",
+      isDeleted: false,
+    };
+    if (propertyId && mongoose.Types.ObjectId.isValid(propertyId)) {
+      binMatch.property = new mongoose.Types.ObjectId(propertyId);
+    } else if (propertyIdsForReport?.length) {
+      binMatch.property = { $in: propertyIdsForReport };
+    }
+
     const pipeline = [
       { $match: match },
 
@@ -1076,6 +1087,8 @@ exports.serviceReport = async (req, res) => {
     const totalRecords = (
       await ScanEvent.aggregate([...pipeline, { $count: "count" }])
     )[0]?.count || 0;
+
+    const totalActiveBin = await BinTag.countDocuments(binMatch);
 
     if (totalRecords === 0) {
       const qrMatch = {};
@@ -1223,6 +1236,8 @@ exports.serviceReport = async (req, res) => {
         limit: Number(limit),
         totalRecords: qrTotal,
         totalPages: Math.ceil(qrTotal / limit),
+        totalServiced: qrTotal,
+        totalActiveBin,
         data: qrData,
       });
     }
@@ -1253,6 +1268,8 @@ exports.serviceReport = async (req, res) => {
       limit: Number(limit),
       totalRecords,
       totalPages: Math.ceil(totalRecords / limit),
+      totalServiced: totalRecords,
+      totalActiveBin,
       data,
     });
   } catch (error) {
@@ -1955,16 +1972,24 @@ exports.taskStatusReport = async (req, res) => {
     }
 
     if (propertyId) {
+      if (!mongoose.Types.ObjectId.isValid(propertyId)) {
+        return res.status(400).json({ message: "Invalid propertyId" });
+      }
       if (
         match.property &&
         !match.property.$in.map(String).includes(String(propertyId))
       ) {
         return res.status(403).json({ message: "Property access denied" });
       }
-      match.property = propertyId;
+      match.property = new mongoose.Types.ObjectId(propertyId);
     }
 
-    if (scannedBy) match.taskOwner = scannedBy;
+    if (scannedBy) {
+      if (!mongoose.Types.ObjectId.isValid(scannedBy)) {
+        return res.status(400).json({ message: "Invalid scannedBy" });
+      }
+      match.taskOwner = new mongoose.Types.ObjectId(scannedBy);
+    }
 
     if (startDate && endDate) {
       match.startDate = {
@@ -2052,12 +2077,21 @@ exports.employeeClockInOutLog = async (req, res) => {
     const skip = (page - 1) * limit;
     const match = {};
 
-    if (employeeId) match.employee = employeeId;
+    if (employeeId) {
+      if (!mongoose.Types.ObjectId.isValid(employeeId)) {
+        return res.status(400).json({ message: "Invalid employeeId" });
+      }
+      match.employee = new mongoose.Types.ObjectId(employeeId);
+    }
 
     if (startDate && endDate) {
-      match.checkIn = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate),
+      const start = new Date(startDate);
+      const end = new Date(endDate);
+      start.setHours(0, 0, 0, 0);
+      end.setHours(23, 59, 59, 999);
+      match.clockIn = {
+        $gte: start,
+        $lte: end,
       };
     }
 
@@ -2074,27 +2108,59 @@ exports.employeeClockInOutLog = async (req, res) => {
       },
       { $unwind: "$employee" },
 
+    ];
+
+    if (reportingManager) {
+      if (!mongoose.Types.ObjectId.isValid(reportingManager)) {
+        return res.status(400).json({ message: "Invalid reportingManager" });
+      }
+      const reportingManagerId = new mongoose.Types.ObjectId(reportingManager);
+      pipeline.push({
+        $match: { "employee.reportingManager": reportingManagerId },
+      });
+    }
+
+    pipeline.push(
       {
         $lookup: {
           from: "employees",
           localField: "employee.reportingManager",
           foreignField: "_id",
-          as: "reportingManager",
+          as: "rmEmployee",
         },
       },
       {
-        $unwind: {
-          path: "$reportingManager",
-          preserveNullAndEmptyArrays: true,
+        $lookup: {
+          from: "propertymanagers",
+          localField: "employee.reportingManager",
+          foreignField: "_id",
+          as: "rmPropertyManager",
         },
       },
-    ];
-
-    if (reportingManager) {
-      pipeline.push({
-        $match: { "reportingManager._id": reportingManager },
-      });
-    }
+      {
+        $lookup: {
+          from: "users",
+          localField: "employee.reportingManager",
+          foreignField: "_id",
+          as: "rmUser",
+        },
+      },
+      {
+        $addFields: {
+          reportingManagerDoc: {
+            $ifNull: [
+              { $arrayElemAt: ["$rmEmployee", 0] },
+              {
+                $ifNull: [
+                  { $arrayElemAt: ["$rmPropertyManager", 0] },
+                  { $arrayElemAt: ["$rmUser", 0] },
+                ],
+              },
+            ],
+          },
+        },
+      }
+    );
 
     const totalRecords =
       (
@@ -2105,15 +2171,25 @@ exports.employeeClockInOutLog = async (req, res) => {
       )[0]?.count || 0;
 
     pipeline.push(
-      { $sort: { checkIn: -1 } },
+      { $sort: { clockIn: -1 } },
       { $skip: Number(skip) },
       { $limit: Number(limit) },
       {
         $project: {
           _id: 0,
-          reportingManager: "$reportingManager.name",
-          clockIn: "$checkIn",
-          clockOut: "$checkOut",
+          reportingManager: {
+            $trim: {
+              input: {
+                $concat: [
+                  { $ifNull: ["$reportingManagerDoc.firstName", ""] },
+                  " ",
+                  { $ifNull: ["$reportingManagerDoc.lastName", ""] },
+                ],
+              },
+            },
+          },
+          clockIn: "$clockIn",
+          clockOut: "$clockOut",
           reason: { $ifNull: ["$reason", "-"] },
         },
       }

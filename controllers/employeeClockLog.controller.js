@@ -1,12 +1,18 @@
 const EmployeeClockLog = require("../models/employees/employeeClockLogs.model");
 
-/* ================= CREATE CLOCK LOG (ADMIN) ================= */
+/* ================= CREATE CLOCK LOG (ADMIN/EMPLOYEE) ================= */
 exports.createClockLog = async (req, res) => {
   try {
+    const isEmployee = req.userType === "EMPLOYEE";
     const { employee, reportingManager, clockIn, reason } = req.body;
+    const employeeId = isEmployee ? req.user._id : employee;
+
+    if (!employeeId) {
+      return res.status(400).json({ message: "Employee is required" });
+    }
 
     const openLog = await EmployeeClockLog.findOne({
-      employee,
+      employee: employeeId,
       clockOut: null,
     });
 
@@ -16,15 +22,23 @@ exports.createClockLog = async (req, res) => {
       });
     }
 
-    const log = await EmployeeClockLog.create({
-      employee,
-      reportingManager,
-      clockIn,
+    const logPayload = {
+      employee: employeeId,
+      reportingManager: isEmployee ? req.user.reportingManager : reportingManager,
+      clockIn: isEmployee ? new Date() : clockIn,
       reason,
-      source: "admin",
-      isManual: true,
-      updatedBy: req.user.id,
-    });
+    };
+
+    if (isEmployee) {
+      logPayload.source = "mobile";
+      logPayload.isManual = false;
+    } else {
+      logPayload.source = "admin";
+      logPayload.isManual = true;
+      logPayload.updatedBy = req.user.id;
+    }
+
+    const log = await EmployeeClockLog.create(logPayload);
 
     res.status(201).json({
       message: "Clock-in created successfully",
@@ -35,13 +49,18 @@ exports.createClockLog = async (req, res) => {
   }
 };
 
-/* ================= CLOCK OUT (ADMIN) ================= */
+/* ================= CLOCK OUT (ADMIN/EMPLOYEE) ================= */
 exports.clockOut = async (req, res) => {
   try {
+    const isEmployee = req.userType === "EMPLOYEE";
     const log = await EmployeeClockLog.findById(req.params.id);
 
     if (!log) {
       return res.status(404).json({ message: "Clock log not found" });
+    }
+
+    if (isEmployee && log.employee.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: "Insufficient permissions" });
     }
 
     if (log.clockOut) {
@@ -52,7 +71,9 @@ exports.clockOut = async (req, res) => {
     log.workDurationMinutes = Math.floor(
       (log.clockOut - log.clockIn) / 60000
     );
-    log.updatedBy = req.user.id;
+    if (!isEmployee) {
+      log.updatedBy = req.user.id;
+    }
 
     await log.save();
 
@@ -67,7 +88,12 @@ exports.clockOut = async (req, res) => {
 
 /* ================= GET ALL CLOCK LOGS ================= */
 exports.getClockLogs = async (req, res) => {
-  const logs = await EmployeeClockLog.find()
+  const filter = {};
+  if (req.userType === "EMPLOYEE") {
+    filter.employee = req.user._id;
+  }
+
+  const logs = await EmployeeClockLog.find(filter)
     .populate("employee", "firstName lastName")
     .populate("reportingManager", "firstName lastName")
     .sort({ clockIn: -1 });
@@ -83,6 +109,14 @@ exports.getClockLogById = async (req, res) => {
 
   if (!log) {
     return res.status(404).json({ message: "Clock log not found" });
+  }
+
+  if (
+    req.userType === "EMPLOYEE" &&
+    log.employee &&
+    log.employee._id.toString() !== req.user._id.toString()
+  ) {
+    return res.status(403).json({ message: "Insufficient permissions" });
   }
 
   res.json(log);
