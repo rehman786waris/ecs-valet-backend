@@ -82,7 +82,4 @@ router.get(
   requireController("employeeClockInOutLog")
 );
 
-
-
-
 module.exports = router;

@@ -34,10 +34,12 @@ const planRoutes = require("./appRoutes/plan.routes");
 const subscriptionRoutes = require("./appRoutes/subscription.routes");
 const transactionRoutes = require("./appRoutes/transaction.routes");
 const messageBroadcastRoutes = require("./appRoutes/messageBroadcast.routes");
+const adminDashboardRoutes = require("./appRoutes/adminDashboard.routes");
 
 
 const app = express();
 const PORT = process.env.PORT || 8000;
+const DISPLAY_HOST = process.env.HOST || "localhost";
 
 // ✅ MIDDLEWARE MUST COME FIRST
 app.use(cors());
@@ -75,6 +77,7 @@ app.use("/api/plans", planRoutes);
 app.use("/api/subscriptions", subscriptionRoutes);
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/message-broadcasts", messageBroadcastRoutes);
+app.use("/api/admin-dashboard", adminDashboardRoutes);
 
 
 
@@ -86,16 +89,9 @@ app.get("/", (req, res) => {
 connectToMongo()
   .then(() => {
     app.listen(PORT, () => {
-      console.log(`🚀 Server running at http://16.16.26.27:${PORT}`);
+      console.log(`🚀 Server running at http://${DISPLAY_HOST}:${PORT}`);
     });
   })
   .catch((err) => {
     console.error("❌ Failed to start server:", err);
   });
-
-  ///chmod 400 "ECSValet.pem"
-  ///ssh -i "ECSValet.pem" ubuntu@ec2-16-16-26-27.eu-north-1.compute.amazonaws.com
- ///16.16.26.27
- ///ubuntu
- ///localhost
- ///https://959284555433.signin.aws.amazon.com/console

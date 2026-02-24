@@ -44,6 +44,36 @@ const resolvePropertyIdsForReport = async (req) => {
   return null; // admin: no restriction
 };
 
+const getDayBounds = (dateStr) => {
+  const day = new Date(dateStr);
+  if (Number.isNaN(day.getTime())) return null;
+  const start = new Date(day);
+  start.setUTCHours(0, 0, 0, 0);
+  const end = new Date(day);
+  end.setUTCHours(23, 59, 59, 999);
+  return { start, end };
+};
+
+const buildDateRangeMatch = (date, startDate, endDate) => {
+  if (date) {
+    const bounds = getDayBounds(date);
+    if (!bounds) return null;
+    return { $gte: bounds.start, $lte: bounds.end };
+  }
+  if (startDate || endDate) {
+    const start = startDate ? new Date(startDate) : null;
+    const end = endDate ? new Date(endDate) : null;
+    if ((startDate && Number.isNaN(start?.getTime())) || (endDate && Number.isNaN(end?.getTime()))) {
+      return null;
+    }
+    const range = {};
+    if (start) range.$gte = start;
+    if (end) range.$lte = end;
+    return range;
+  }
+  return null;
+};
+
 
 
 /* ===============================
