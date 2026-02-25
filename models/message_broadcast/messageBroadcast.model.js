@@ -23,9 +23,26 @@ const messageBroadcastSchema = new mongoose.Schema(
 
     recipients: [
       {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "Employee",
-        required: true,
+        id: {
+          type: mongoose.Schema.Types.ObjectId,
+          required: true,
+          refPath: "recipients.type",
+        },
+        type: {
+          type: String,
+          enum: ["User", "PropertyManager", "Employee"],
+          required: true,
+        },
+        email: {
+          type: String,
+          trim: true,
+          lowercase: true,
+        },
+        username: {
+          type: String,
+          trim: true,
+          lowercase: true,
+        },
       },
     ],
 

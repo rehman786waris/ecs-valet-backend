@@ -1,5 +1,8 @@
 const User = require("../models/userModel");
 const Company = require("../models/companyModel");
+const PropertyManager = require("../models/propertyManagerModel");
+const Employee = require("../models/employees/employee.model");
+const Property = require("../models/properties/property.model");
 const { hashPassword, comparePassword } = require("../utils/hashPassword");
 const { generateToken, generateRefreshToken } = require("../utils/generateToken");
 const jwt = require("jsonwebtoken");
@@ -175,6 +178,170 @@ exports.getUsers = async (req, res) => {
     res.json({
       total: users.length,
       data: users,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+/* =====================================================
+   GET USERS FOR MESSAGE BROADCAST (ADMIN)
+===================================================== */
+exports.getBroadcastUsers = async (req, res) => {
+  try {
+    const { search } = req.query;
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(
+      Math.max(parseInt(req.query.limit, 10) || 50, 1),
+      200
+    );
+    const skip = (page - 1) * limit;
+
+    const roleRegexMap = {
+      admin: /^admin$/i,
+      employee: /^employee$/i,
+      "property-manager": /^property[-_ ]?manager$/i,
+    };
+    const allowedRoles = Object.keys(roleRegexMap);
+    const selectedRoles = [...allowedRoles];
+    const filter = {
+      isDeleted: false,
+      company: req.user.company,
+      role: { $in: Object.values(roleRegexMap) },
+    };
+
+    const companyDoc = await Company.findById(req.user.company)
+      .select("companyName")
+      .lean();
+
+    const results = [];
+
+    if (selectedRoles.includes("admin")) {
+      const adminFilter = { ...filter };
+
+      const admins = await User.find(adminFilter)
+        .select("firstName lastName username email role company createdAt")
+        .populate("company", "companyName")
+        .sort({ createdAt: -1 })
+        .lean();
+
+      results.push(...admins);
+    }
+
+    if (selectedRoles.includes("property-manager") || selectedRoles.includes("employee")) {
+      const propertyIds = await Property.find({
+        company: req.user.company,
+        isDeleted: false,
+      }).distinct("_id");
+
+      if (selectedRoles.includes("property-manager")) {
+        const pmIds = await Property.find({
+          company: req.user.company,
+          isDeleted: false,
+          propertyManager: { $ne: null },
+        }).distinct("propertyManager");
+
+        if (pmIds.length > 0) {
+          const pmFilter = { _id: { $in: pmIds }, isDeleted: false };
+
+          const managers = await PropertyManager.find(pmFilter)
+            .select("firstName lastName username email role createdAt")
+            .sort({ createdAt: -1 })
+            .lean();
+
+          const mappedManagers = managers.map((m) => ({
+            _id: m._id,
+            firstName: m.firstName,
+            lastName: m.lastName,
+            username: m.username,
+            email: m.email,
+            role: "property-manager",
+            company: companyDoc ? { _id: req.user.company, ...companyDoc } : undefined,
+            createdAt: m.createdAt,
+          }));
+
+          results.push(...mappedManagers);
+        }
+      }
+
+      if (selectedRoles.includes("employee")) {
+        const redundantEmployeeIds = await Property.find({
+          company: req.user.company,
+          isDeleted: false,
+          redundantRouteService: { $ne: null },
+        }).distinct("redundantRouteService");
+
+        const employeeOr = [];
+        if (propertyIds.length > 0) {
+          employeeOr.push({ property: { $in: propertyIds } });
+          employeeOr.push({ properties: { $in: propertyIds } });
+        }
+        if (redundantEmployeeIds.length > 0) {
+          employeeOr.push({ _id: { $in: redundantEmployeeIds } });
+        }
+
+        if (employeeOr.length > 0) {
+          const empFilter = {
+            isDeleted: false,
+            $or: employeeOr,
+          };
+
+          const employees = await Employee.find(empFilter)
+            .select("firstName lastName username email createdAt")
+            .sort({ createdAt: -1 })
+            .lean();
+
+          const mappedEmployees = employees.map((e) => ({
+            _id: e._id,
+            firstName: e.firstName,
+            lastName: e.lastName,
+            username: e.username,
+            email: e.email,
+            role: "employee",
+            company: companyDoc ? { _id: req.user.company, ...companyDoc } : undefined,
+            createdAt: e.createdAt,
+          }));
+
+          results.push(...mappedEmployees);
+        }
+      }
+    }
+
+    let filtered = results;
+    if (search) {
+      const needle = search.toString().trim().toLowerCase();
+      filtered = results.filter((item) => {
+        const companyName =
+          item.company && item.company.companyName
+            ? item.company.companyName.toLowerCase()
+            : "";
+        const roleValue = item.role ? item.role.toLowerCase() : "";
+        const username = item.username ? item.username.toLowerCase() : "";
+        const email = item.email ? item.email.toLowerCase() : "";
+
+        return (
+          companyName.includes(needle) ||
+          roleValue.includes(needle) ||
+          username.includes(needle) ||
+          email.includes(needle)
+        );
+      });
+    }
+
+    filtered.sort((a, b) => {
+      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return bTime - aTime;
+    });
+
+    const total = filtered.length;
+    const paged = filtered.slice(skip, skip + limit);
+
+    res.json({
+      total,
+      page,
+      limit,
+      data: paged,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -525,4 +692,3 @@ exports.changePassword = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
-

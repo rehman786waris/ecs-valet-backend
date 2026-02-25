@@ -23,6 +23,11 @@ const propertyCheckLogSchema = new mongoose.Schema(
     checkOut: {
       type: Date,
     },
+
+    checkOutReason: {
+      type: String,
+      trim: true,
+    },
   },
   { timestamps: true }
 );

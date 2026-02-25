@@ -37,13 +37,24 @@ const getPropertyIdsForManager = async (manager) => {
 const escapeRegex = (value) =>
   String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const withScannedByFallback = (log) => {
+  if (!log) return log;
+  const doc = typeof log.toObject === "function" ? log.toObject() : log;
+  if (!doc.scannedBy && doc.scannedBySnapshot) {
+    doc.scannedBy = doc.scannedBySnapshot;
+  }
+  return doc;
+};
+
 /* =====================================================
    CREATE SCAN LOG (AUTO – MOBILE SCAN)
 ===================================================== */
 exports.createScanLog = async (req, res) => {
   try {
-    if (req.userType !== "EMPLOYEE") {
-      return res.status(403).json({ message: "Only employees can scan QR codes" });
+    if (!["EMPLOYEE", "USER"].includes(req.userType)) {
+      return res.status(403).json({
+        message: "Only admins and employees can scan QR codes",
+      });
     }
 
     const { barcode, location } = req.body;
@@ -164,7 +175,7 @@ exports.createScanLog = async (req, res) => {
 
     res.status(201).json({
       message: "QR scan logged successfully",
-      data: populatedScanLog || scanLog,
+      data: withScannedByFallback(populatedScanLog || scanLog),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -254,7 +265,7 @@ exports.getScanLogs = async (req, res) => {
     const total = await QrScanLog.countDocuments(query);
 
     res.json({
-      data: logs,
+      data: logs.map(withScannedByFallback),
       pagination: {
         total,
         page: Number(page),
@@ -308,7 +319,7 @@ exports.getScanLogById = async (req, res) => {
       return res.status(404).json({ message: "Scan log not found" });
     }
 
-    res.json({ data: log });
+    res.json({ data: withScannedByFallback(log) });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

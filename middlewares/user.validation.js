@@ -72,6 +72,18 @@ exports.updateUserSchema = [
     .optional()
     .matches(/^[0-9\-\+\s()]+$/)
     .withMessage("Invalid mobile number"),
+
+  body("address")
+    .optional()
+    .trim()
+    .notEmpty()
+    .withMessage("Address cannot be empty"),
+
+  body("timeZone")
+    .optional()
+    .trim()
+    .notEmpty()
+    .withMessage("Time zone cannot be empty"),
 ];
 /* =====================================================
    CHANGE PASSWORD VALIDATION
@@ -85,4 +97,3 @@ exports.changePasswordSchema = [
     .isLength({ min: 6 })
     .withMessage("New password must be at least 6 characters"),
 ];
-

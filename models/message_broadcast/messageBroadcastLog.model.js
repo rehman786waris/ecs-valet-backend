@@ -10,9 +10,26 @@ const messageBroadcastLogSchema = new mongoose.Schema(
     },
 
     recipient: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "Employee",
-      required: true,
+      id: {
+        type: mongoose.Schema.Types.ObjectId,
+        required: true,
+        refPath: "recipient.type",
+      },
+      type: {
+        type: String,
+        enum: ["User", "PropertyManager", "Employee"],
+        required: true,
+      },
+      email: {
+        type: String,
+        trim: true,
+        lowercase: true,
+      },
+      username: {
+        type: String,
+        trim: true,
+        lowercase: true,
+      },
     },
 
     email: {
@@ -39,7 +56,7 @@ const messageBroadcastLogSchema = new mongoose.Schema(
 );
 
 messageBroadcastLogSchema.index({ broadcast: 1 });
-messageBroadcastLogSchema.index({ recipient: 1 });
+messageBroadcastLogSchema.index({ "recipient.id": 1 });
 
 module.exports = mongoose.model(
   "MessageBroadcastLog",

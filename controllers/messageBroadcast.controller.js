@@ -1,7 +1,10 @@
 const MessageBroadcast = require("../models/message_broadcast/messageBroadcast.model");
 const MessageBroadcastLog = require("../models/message_broadcast/messageBroadcastLog.model");
+const User = require("../models/userModel");
+const PropertyManager = require("../models/propertyManagerModel");
 const Employee = require("../models/employees/employee.model");
 const Property = require("../models/properties/property.model");
+const mongoose = require("mongoose");
 
 const resolveCreatedByType = (userType) => {
   if (userType === "PROPERTY_MANAGER") return "PropertyManager";
@@ -47,6 +50,47 @@ const normalizeRecipients = (body) => {
   return [];
 };
 
+const normalizeRecipientItem = (item) => {
+  if (!item) return null;
+
+  if (typeof item === "string" || item instanceof mongoose.Types.ObjectId) {
+    return { id: item, type: "Employee" };
+  }
+
+  if (typeof item === "object") {
+    const id = item.id || item._id || item.recipientId;
+    if (!id) return null;
+
+    let type = item.type || item.userType || "Employee";
+    type = type.toString().trim();
+    if (type.toUpperCase() === "PROPERTY_MANAGER") type = "PropertyManager";
+    if (type.toUpperCase() === "EMPLOYEE") type = "Employee";
+    if (type.toUpperCase() === "USER") type = "User";
+
+    if (!["User", "PropertyManager", "Employee"].includes(type)) {
+      return null;
+    }
+
+    return {
+      id,
+      type,
+      email: item.email,
+      username: item.username,
+    };
+  }
+
+  return null;
+};
+
+const buildRecipientPayload = (items, type) => {
+  return items.map((item) => ({
+    id: item._id,
+    type,
+    email: item.email,
+    username: item.username,
+  }));
+};
+
 /* =====================================================
    CREATE MESSAGE BROADCAST
 ===================================================== */
@@ -67,21 +111,86 @@ exports.createMessageBroadcast = async (req, res) => {
       }
     }
 
+    const companyId = property?.company || (await resolveCompanyId(req));
+    if (!companyId) {
+      return res.status(400).json({ message: "Company not resolved" });
+    }
+
     let recipients = [];
-    if (recipientsInput.length) {
-      const query = { _id: { $in: recipientsInput }, isDeleted: false };
-      if (propertyId) {
-        query.$or = [{ property: propertyId }, { properties: propertyId }];
+    const normalizedRecipients = recipientsInput
+      .map(normalizeRecipientItem)
+      .filter(Boolean);
+
+    const companyPropertyIds = await Property.find({
+      company: companyId,
+      isDeleted: false,
+    }).distinct("_id");
+
+    if (normalizedRecipients.length) {
+      const userIds = normalizedRecipients
+        .filter((r) => r.type === "User")
+        .map((r) => r.id);
+      const pmIds = normalizedRecipients
+        .filter((r) => r.type === "PropertyManager")
+        .map((r) => r.id);
+      const employeeIds = normalizedRecipients
+        .filter((r) => r.type === "Employee")
+        .map((r) => r.id);
+
+      if (userIds.length) {
+        const users = await User.find({
+          _id: { $in: userIds },
+          company: companyId,
+          isDeleted: false,
+          role: { $ne: "super-admin" },
+        }).select("_id email username");
+        recipients.push(...buildRecipientPayload(users, "User"));
       }
-      const employees = await Employee.find(query).select(
-        "_id email role property isActive"
-      );
-      const activeEmployees = employees.filter((e) => e.isActive);
-      recipients = activeEmployees.map((e) => e._id);
+
+      if (pmIds.length) {
+        const validPmIds = await Property.find({
+          company: companyId,
+          isDeleted: false,
+          propertyManager: { $in: pmIds },
+        }).distinct("propertyManager");
+
+        if (validPmIds.length) {
+          const managers = await PropertyManager.find({
+            _id: { $in: validPmIds },
+            isDeleted: false,
+          }).select("_id email username");
+          recipients.push(
+            ...buildRecipientPayload(managers, "PropertyManager")
+          );
+        }
+      }
+
+      if (employeeIds.length) {
+        const employeeQuery = {
+          _id: { $in: employeeIds },
+          isDeleted: false,
+          isActive: true,
+        };
+        if (propertyId) {
+          employeeQuery.$or = [{ property: propertyId }, { properties: propertyId }];
+        } else if (companyPropertyIds.length) {
+          employeeQuery.$or = [
+            { property: { $in: companyPropertyIds } },
+            { properties: { $in: companyPropertyIds } },
+          ];
+        }
+
+        const employees = await Employee.find(employeeQuery).select(
+          "_id email username"
+        );
+        recipients.push(
+          ...buildRecipientPayload(employees, "Employee")
+        );
+      }
 
       if (!recipients.length) {
         return res.status(400).json({
-          message: "No active recipients found for the selected property",
+          message: "No valid recipients found for the selected company/property",
         });
       }
     } else if (propertyId) {
@@ -89,38 +198,14 @@ exports.createMessageBroadcast = async (req, res) => {
         $or: [{ property: propertyId }, { properties: propertyId }],
         isDeleted: false,
         isActive: true,
-      }).select("_id email role property");
-      recipients = employees.map((e) => e._id);
+      }).select("_id email username");
+      recipients = buildRecipientPayload(employees, "Employee");
     }
 
     if (!recipients.length) {
       return res.status(400).json({
         message: "Recipients are required (select user or property)",
       });
-    }
-
-    let companyId = property?.company;
-    if (!companyId) {
-      const firstEmployee = await Employee.findById(recipients[0]).select(
-        "property properties"
-      );
-      const firstPropertyId =
-        firstEmployee?.properties?.[0] || firstEmployee?.property || null;
-      if (!firstPropertyId) {
-        return res
-          .status(400)
-          .json({ message: "Unable to resolve company for recipients" });
-      }
-      const prop = await Property.findById(firstPropertyId).select(
-        "company"
-      );
-      companyId = prop?.company;
-    }
-
-    if (!companyId) {
-      return res
-        .status(400)
-        .json({ message: "Unable to resolve company for recipients" });
     }
 
     const createdByType = resolveCreatedByType(req.userType);
@@ -136,18 +221,17 @@ exports.createMessageBroadcast = async (req, res) => {
       sentAt: new Date(),
     });
 
-    const employees = await Employee.find({ _id: { $in: recipients } }).select(
-      "_id email role"
-    );
-
-    if (employees.length) {
-      const logs = employees.map((e) => ({
-        broadcast: broadcast._id,
-        recipient: e._id,
-        email: e.email,
-        role: e.role,
-        status: "Sent",
-      }));
+    const logs = recipients.map((r) => ({
+      broadcast: broadcast._id,
+      recipient: {
+        id: r.id,
+        type: r.type,
+        email: r.email,
+        username: r.username,
+      },
+      status: "Sent",
+    }));
+    if (logs.length) {
       await MessageBroadcastLog.insertMany(logs);
     }
 
@@ -195,7 +279,7 @@ exports.getMessageBroadcasts = async (req, res) => {
       ];
     }
     if (recipientId) {
-      query.recipients = recipientId;
+      query["recipients.id"] = recipientId;
     }
     if (propertyId) {
       const employeeIds = await Employee.find({
@@ -210,7 +294,10 @@ exports.getMessageBroadcasts = async (req, res) => {
           data: [],
         });
       }
-      query.recipients = { $in: employeeIds };
+      query.$and = [
+        { "recipients.type": "Employee" },
+        { "recipients.id": { $in: employeeIds } },
+      ];
     }
 
     const broadcasts = await MessageBroadcast.find(query)
@@ -221,35 +308,17 @@ exports.getMessageBroadcasts = async (req, res) => {
 
     const total = await MessageBroadcast.countDocuments(query);
 
-    const allRecipientIds = [
-      ...new Set(
-        broadcasts.flatMap((b) => (Array.isArray(b.recipients) ? b.recipients : []))
-      ),
-    ];
-    const recipientsMap = {};
-    if (allRecipientIds.length) {
-      const employees = await Employee.find({ _id: { $in: allRecipientIds } })
-        .select("firstName lastName email username")
-        .lean();
-      employees.forEach((e) => {
-        recipientsMap[e._id.toString()] = {
-          id: e._id,
-          name: `${e.firstName || ""} ${e.lastName || ""}`.trim(),
-          email: e.email,
-          username: e.username,
-        };
-      });
-    }
-
     const data = broadcasts.map((b) => {
-      const recipientIds = Array.isArray(b.recipients) ? b.recipients : [];
-      const preview = recipientIds
-        .slice(0, 3)
-        .map((id) => recipientsMap[id.toString()])
-        .filter(Boolean);
+      const recipientItems = Array.isArray(b.recipients) ? b.recipients : [];
+      const preview = recipientItems.slice(0, 3).map((r) => ({
+        id: r.id,
+        type: r.type,
+        email: r.email,
+        username: r.username,
+      }));
       return {
         ...b,
-        recipientsCount: recipientIds.length,
+        recipientsCount: recipientItems.length,
         recipientsPreview: preview,
       };
     });

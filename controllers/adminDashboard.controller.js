@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const Property = require("../models/properties/property.model");
+const BinTag = require("../models/properties/binTag.model");
 const Violation = require("../models/violations/violation.model");
 const Schedule = require("../models/schedule/schedule.model");
 const Task = require("../models/tasks/task.model");
@@ -132,17 +133,24 @@ const getDailyReportsPayload = async ({ date, startDate, endDate, propertyId, cu
     { $sort: { reportDate: -1, createdAt: -1 } },
     { $skip: skip },
     { $limit: safeLimit },
-    {
-      $project: {
-        _id: 1,
-        reportDate: 1,
-        unitsServiced: 1,
-        totalActiveUnits: 1,
-        buildingsServiced: 1,
-        notes: 1,
-        property: {
-          _id: "$property._id",
-          propertyName: "$property.propertyName",
+      {
+        $project: {
+          _id: 1,
+          reportDate: 1,
+          unitsServiced: 1,
+          totalActiveUnits: 1,
+          pendingUnits: {
+            $cond: [
+              { $gt: ["$totalActiveUnits", "$unitsServiced"] },
+              { $subtract: ["$totalActiveUnits", "$unitsServiced"] },
+              0,
+            ],
+          },
+          buildingsServiced: 1,
+          notes: 1,
+          property: {
+            _id: "$property._id",
+            propertyName: "$property.propertyName",
           address: "$property.address",
         },
       },
@@ -186,11 +194,59 @@ const getDailyReportsPayload = async ({ date, startDate, endDate, propertyId, cu
   const fallbackDate =
     dateRange?.$gte || (date ? getDayBounds(date)?.start : null) || new Date();
 
+  const propertyIds = properties.map((p) => p._id);
+
+  const [activeUnitsByProperty, inactiveUnitsByProperty] = await Promise.all([
+    BinTag.aggregate([
+      {
+        $match: {
+          property: { $in: propertyIds },
+          isDeleted: false,
+          type: "unit",
+          status: "Active",
+        },
+      },
+      {
+        $group: {
+          _id: "$property",
+          totalActiveUnits: { $sum: 1 },
+        },
+      },
+    ]),
+    BinTag.aggregate([
+      {
+        $match: {
+          property: { $in: propertyIds },
+          isDeleted: false,
+          type: "Route Checkpoint",
+          status: "Inactive",
+        },
+      },
+      {
+        $group: {
+          _id: "$property",
+          pendingUnits: { $sum: 1 },
+        },
+      },
+    ]),
+  ]);
+
+  const activeUnitsMap = {};
+  activeUnitsByProperty.forEach((row) => {
+    activeUnitsMap[row._id.toString()] = row.totalActiveUnits || 0;
+  });
+
+  const pendingMap = {};
+  inactiveUnitsByProperty.forEach((row) => {
+    pendingMap[row._id.toString()] = row.pendingUnits || 0;
+  });
+
   const fallbackData = properties.map((p) => ({
     _id: p._id,
     reportDate: fallbackDate,
-    unitsServiced: 0,
-    totalActiveUnits: 0,
+    unitsServiced: activeUnitsMap[p._id.toString()] || 0,
+    totalActiveUnits: activeUnitsMap[p._id.toString()] || 0,
+    pendingUnits: pendingMap[p._id.toString()] || 0,
     buildingsServiced: Array.isArray(p.buildings) ? p.buildings.length : 0,
     notes: "",
     property: {
@@ -238,11 +294,17 @@ exports.getAdminDashboard = async (req, res) => {
       ...scoped.propertyFilter,
     };
 
+    let companyPropertyIds = [];
+    if (req.user?.company) {
+      companyPropertyIds = await Property.find({
+        company: req.user.company,
+        isDeleted: false,
+      }).distinct("_id");
+    }
+
     const checkInPendingMatch = {
-      isActive: true,
-      status: "Scheduled",
-      date: { $gte: metricRange.$gte, $lte: metricRange.$lte },
-      ...scoped.propertyFilter,
+      isDeleted: false,
+      ...(companyPropertyIds.length ? { property: { $in: companyPropertyIds } } : {}),
     };
 
     const pickupPipeline = [
@@ -274,7 +336,7 @@ exports.getAdminDashboard = async (req, res) => {
     const [newViolations, buildingsPending, checkInPending, pickupRows, dailyReports] = await Promise.all([
       Violation.countDocuments(violationMatch),
       Task.countDocuments(pendingMatch),
-      Schedule.countDocuments(checkInPendingMatch),
+      BinTag.countDocuments(checkInPendingMatch),
       QrScanLog.aggregate(pickupPipeline),
       getDailyReportsPayload({ date, startDate, endDate, propertyId, customerId, search, page, limit }),
     ]);

@@ -37,6 +37,16 @@ const userSchema = new mongoose.Schema(
       match: /^[0-9\-\+\s()]+$/,
     },
 
+    address: {
+      type: String,
+      trim: true,
+    },
+
+    timeZone: {
+      type: String,
+      trim: true,
+    },
+
     jobTitle: {
       type: String,
       trim: true,

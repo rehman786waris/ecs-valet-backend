@@ -550,10 +550,25 @@ exports.togglePropertyStatus = async (req, res) => {
       });
     }
 
-    property.isActive = !property.isActive;
+    const requestedStatus = req.body?.status;
+    if (requestedStatus !== undefined) {
+      if (requestedStatus !== "Active" && requestedStatus !== "Inactive") {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid status. Use Active or Inactive",
+        });
+      }
+      property.isActive = requestedStatus === "Active";
+    } else {
+      property.isActive = !property.isActive;
+    }
     await property.save();
 
-    res.json({ success: true, message: "Property status updated" });
+    res.json({
+      success: true,
+      message: `Property ${property.isActive ? "activated" : "inactivated"} successfully`,
+      data: property,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -840,7 +855,7 @@ exports.getPropertyCheckInOut = async (req, res) => {
 ===================================================== */
 exports.propertyCheckInOutByBarcode = async (req, res) => {
   try {
-    const { barcode, action, employeeId, timestamp } = req.body;
+    const { barcode, action, employeeId, timestamp, reason } = req.body;
 
     if (!barcode) {
       return res.status(400).json({
@@ -852,12 +867,13 @@ exports.propertyCheckInOutByBarcode = async (req, res) => {
     const property = await Property.findOne({
       propertyBarcode: String(barcode).trim(),
       isDeleted: false,
+      isActive: true,
     }).select("_id company propertyBarcode propertyName");
 
     if (!property) {
       return res.status(404).json({
         success: false,
-        message: "Property not found for this barcode",
+        message: "Property not found or inactive for this barcode",
       });
     }
 
@@ -913,6 +929,9 @@ exports.propertyCheckInOutByBarcode = async (req, res) => {
         });
       }
       openLog.checkOut = eventTime;
+      if (reason !== undefined) {
+        openLog.checkOutReason = String(reason).trim();
+      }
       await openLog.save();
       return res.json({
         success: true,
@@ -935,6 +954,9 @@ exports.propertyCheckInOutByBarcode = async (req, res) => {
     }
 
     openLog.checkOut = eventTime;
+    if (reason !== undefined) {
+      openLog.checkOutReason = String(reason).trim();
+    }
     await openLog.save();
 
     return res.json({

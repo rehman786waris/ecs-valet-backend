@@ -59,6 +59,14 @@ router.post(
 // Get all users (multi-tenant)
 router.get("/", auth, userController.getUsers);
 
+// Get users for message broadcasting (admin only)
+router.get(
+  "/message-broadcast",
+  auth,
+  adminAuth,
+  userController.getBroadcastUsers
+);
+
 // Search users
 router.get("/search", auth, userController.searchUsers);
 
