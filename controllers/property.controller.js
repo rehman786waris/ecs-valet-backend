@@ -8,6 +8,7 @@ const PropertyManager = require("../models/propertyManagerModel");
 const PropertyCheckLog = require("../models/reports/propertyCheckLog.model");
 
 const generateAndUploadQRCode = require("../utils/generateAndUploadQRCode");
+const s3 = require("../config/s3");
 
 /* =====================================================
    HELPERS
@@ -132,6 +133,88 @@ const buildServiceAlertSMSFromBody = (body) => {
   return Object.keys(alert).length ? alert : null;
 };
 
+const buildImagesFromIndexes = (files, indexes) => {
+  if (!Array.isArray(indexes) || !files?.length) return [];
+  const images = [];
+  indexes.forEach((raw) => {
+    const idx = Number(raw);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= files.length) return;
+    const file = files[idx];
+    if (file?.location) images.push({ url: file.location });
+  });
+  return images;
+};
+
+const buildImagesFromCount = (files, count, cursor) => {
+  if (!Number.isFinite(count) || count <= 0 || !files?.length) return [];
+  const images = [];
+  for (let i = 0; i < count; i++) {
+    const file = files[cursor.index];
+    if (file?.location) images.push({ url: file.location });
+    cursor.index += 1;
+  }
+  return images;
+};
+
+const extractS3KeyFromUrl = (url) => {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname || "";
+    return pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  } catch {
+    const marker = ".amazonaws.com/";
+    const idx = url.indexOf(marker);
+    if (idx === -1) return null;
+    return url.slice(idx + marker.length);
+  }
+};
+
+const deleteS3Objects = async (keys) => {
+  if (!process.env.AWS_BUCKET_NAME) return;
+  const filtered = (keys || []).filter(Boolean);
+  if (!filtered.length) return;
+  const chunks = [];
+  for (let i = 0; i < filtered.length; i += 1000) {
+    chunks.push(filtered.slice(i, i + 1000));
+  }
+  for (const chunk of chunks) {
+    await s3
+      .deleteObjects({
+        Bucket: process.env.AWS_BUCKET_NAME,
+        Delete: { Objects: chunk.map((Key) => ({ Key })) },
+      })
+      .promise();
+  }
+};
+
+const normalizeUnitsPayload = (units) => {
+  if (!Array.isArray(units)) return [];
+  return units
+    .map((u) => (typeof u === "string" ? { unitNumber: u } : u))
+    .filter((u) => u && u.unitNumber !== undefined)
+    .map((u) => ({ unitNumber: String(u.unitNumber).trim() }))
+    .filter((u) => u.unitNumber);
+};
+
+const extractBuildingIndexFromUnitNumber = (unitNumber) => {
+  if (!unitNumber) return null;
+  const match = String(unitNumber).trim().match(/^B(\d+)-U(\d+)$/i);
+  if (!match) return null;
+  const b = Number(match[1]);
+  if (!Number.isFinite(b) || b <= 0) return null;
+  return b - 1;
+};
+
+const extractUnitIndexFromUnitNumber = (unitNumber) => {
+  if (!unitNumber) return null;
+  const match = String(unitNumber).trim().match(/^B(\d+)-U(\d+)$/i);
+  if (!match) return null;
+  const u = Number(match[2]);
+  if (!Number.isFinite(u) || u <= 0) return null;
+  return u - 1;
+};
+
 const resolveEmployeeCompanyId = async (req) => {
   if (req.userType !== "EMPLOYEE") return req.user.company;
   if (req.user.company) return req.user.company;
@@ -237,10 +320,8 @@ exports.createProperty = async (req, res) => {
       await property.save();
     }
 
-    const files = Array.isArray(req.files)
-      ? req.files
-      : req.files?.images || [];
-    let fileIndex = 0;
+    const files = Array.isArray(req.files) ? req.files : req.files?.images || [];
+    const fileCursor = { index: 0 };
     const buildingIds = [];
 
     // 2️⃣ Buildings + BinTags
@@ -248,15 +329,9 @@ exports.createProperty = async (req, res) => {
       const b = buildingsPayload[i];
       const unitsPayload = Array.isArray(b.units) ? b.units : [];
 
-      const images = [];
-      const imageCount = Number(b.imageCount || 0);
-
-      for (let j = 0; j < imageCount; j++) {
-        if (files[fileIndex]) {
-          images.push({ url: files[fileIndex].location });
-          fileIndex++;
-        }
-      }
+      const images = Array.isArray(b.imageIndexes)
+        ? buildImagesFromIndexes(files, b.imageIndexes)
+        : buildImagesFromCount(files, Number(b.imageCount || 0), fileCursor);
 
       const numberOfUnits =
         typeof b.numberOfUnits === "number"
@@ -501,6 +576,247 @@ exports.updateProperty = async (req, res) => {
       property.propertyLogo = req.files.propertyLogo[0].location;
     }
 
+    if (req.body.buildings !== undefined) {
+      const buildingsPayload = Array.isArray(req.body.buildings)
+        ? req.body.buildings
+        : JSON.parse(req.body.buildings || "[]");
+      const currentUserId = req.user?._id || req.user?.id || property.createdBy;
+      const companyId = property.company;
+      const files = Array.isArray(req.files) ? req.files : req.files?.images || [];
+      const fileCursor = { index: 0 };
+
+      const buildingIdsToAdd = [];
+      const keepBuildingIds = new Set();
+
+      for (const b of buildingsPayload) {
+        let building = null;
+        let isNewBuilding = false;
+
+        if (b?._id) {
+          building = await Building.findById(b._id);
+          if (!building) continue;
+          if (String(building.property) !== String(property._id)) continue;
+          keepBuildingIds.add(building._id.toString());
+        } else {
+          if (!b?.name || !b?.address) {
+            return res.status(400).json({
+              success: false,
+              message: "New building requires name and address",
+            });
+          }
+
+          const unitsPayload = normalizeUnitsPayload(b.units);
+          const numberOfUnits =
+            typeof b.numberOfUnits === "number"
+              ? b.numberOfUnits
+              : unitsPayload.length;
+          const resolvedUnits =
+            unitsPayload.length > 0
+              ? unitsPayload
+              : Array.from({ length: numberOfUnits }, (_, u) => ({
+                unitNumber: generateUnitNumber(
+                  typeof b.buildingOrder === "number" ? b.buildingOrder : 0,
+                  u
+                ),
+              }));
+
+          const images = Array.isArray(b.imageIndexes)
+            ? buildImagesFromIndexes(files, b.imageIndexes)
+            : buildImagesFromCount(files, Number(b.imageCount || 0), fileCursor);
+
+          building = await Building.create({
+            property: property._id,
+            name: b.name,
+            floor: b.floor,
+            numberOfUnits,
+            units: resolvedUnits,
+            buildingOrder: b.buildingOrder || 0,
+            address: b.address,
+            images,
+          });
+
+          buildingIdsToAdd.push(building._id);
+          keepBuildingIds.add(building._id.toString());
+          isNewBuilding = true;
+        }
+
+        const existingUnits = Array.isArray(building.units)
+          ? building.units
+          : [];
+        const existingUnitSet = new Set(
+          existingUnits.map((u) => String(u.unitNumber || "").trim().toUpperCase())
+        );
+
+        let bIndex = extractBuildingIndexFromUnitNumber(
+          existingUnits.find((u) => u.unitNumber)?.unitNumber
+        );
+        if (bIndex === null && typeof b.buildingOrder === "number") {
+          bIndex = b.buildingOrder;
+        }
+        if (bIndex === null && typeof building.buildingOrder === "number") {
+          bIndex = building.buildingOrder;
+        }
+        if (bIndex === null) bIndex = 0;
+
+        const unitsToAdd = [];
+        const payloadUnits = normalizeUnitsPayload(b.units);
+
+        if (payloadUnits.length) {
+          for (const u of payloadUnits) {
+            const normalized = String(u.unitNumber).trim().toUpperCase();
+            if (!normalized || existingUnitSet.has(normalized)) continue;
+            existingUnitSet.add(normalized);
+            unitsToAdd.push({ unitNumber: u.unitNumber });
+          }
+        } else if (typeof b.numberOfUnits === "number") {
+          const currentCount = existingUnits.length;
+          const targetCount = Math.max(b.numberOfUnits, currentCount);
+          const toCreate = targetCount - currentCount;
+          for (let i = 0; i < toCreate; i++) {
+            const uIndex = currentCount + i;
+            const unitNumber = generateUnitNumber(bIndex, uIndex);
+            unitsToAdd.push({ unitNumber });
+          }
+        }
+
+        if (unitsToAdd.length && !isNewBuilding) {
+          building.units = [...existingUnits, ...unitsToAdd];
+          building.numberOfUnits = building.units.length;
+          await building.save();
+        }
+
+        if (!isNewBuilding) {
+          const images = Array.isArray(b.imageIndexes)
+            ? buildImagesFromIndexes(files, b.imageIndexes)
+            : buildImagesFromCount(files, Number(b.imageCount || 0), fileCursor);
+          const shouldReplace =
+            b.replaceImages === true || b.replaceImages === "true";
+
+          if (!shouldReplace) {
+            const removeIds = Array.isArray(b.removeImageIds)
+              ? b.removeImageIds.map(String)
+              : [];
+            const removeUrls = Array.isArray(b.removeImageUrls)
+              ? b.removeImageUrls.map(String)
+              : [];
+            if (removeIds.length || removeUrls.length) {
+              const toRemove = (building.images || []).filter((img) => {
+                if (!img) return false;
+                if (removeIds.includes(String(img._id))) return true;
+                if (removeUrls.includes(String(img.url))) return true;
+                return false;
+              });
+              const remaining = (building.images || []).filter((img) => {
+                if (!img) return false;
+                if (removeIds.includes(String(img._id))) return false;
+                if (removeUrls.includes(String(img.url))) return false;
+                return true;
+              });
+              if (toRemove.length) {
+                const keys = toRemove
+                  .map((img) => extractS3KeyFromUrl(img?.url))
+                  .filter(Boolean);
+                await deleteS3Objects(keys);
+                building.images = remaining;
+                await building.save();
+              }
+            }
+          }
+
+          if (images.length) {
+            if (shouldReplace) {
+              const oldKeys = (building.images || [])
+                .map((img) => extractS3KeyFromUrl(img?.url))
+                .filter(Boolean);
+              await deleteS3Objects(oldKeys);
+              building.images = images;
+            } else {
+              building.images = [...(building.images || []), ...images];
+            }
+            await building.save();
+          }
+        }
+
+        const allUnits = Array.isArray(building.units) ? building.units : [];
+        if (allUnits.length) {
+          const existingTags = await BinTag.find({
+            property: property._id,
+            type: "unit",
+            "building.name": building.name,
+            isDeleted: false,
+          })
+            .select("unitNumber")
+            .lean();
+          const existingTagSet = new Set(
+            existingTags.map((t) => String(t.unitNumber || "").trim().toUpperCase())
+          );
+
+          const binTags = [];
+          for (let i = 0; i < allUnits.length; i++) {
+            const unitNumber = allUnits[i]?.unitNumber;
+            const normalized = String(unitNumber || "").trim().toUpperCase();
+            if (!normalized || existingTagSet.has(normalized)) continue;
+            existingTagSet.add(normalized);
+
+            const parsedUIndex = extractUnitIndexFromUnitNumber(unitNumber);
+            const uIndex = parsedUIndex !== null ? parsedUIndex : i;
+            const barcode = generateBarcode(property._id, bIndex, uIndex);
+            const qrCodeImage = await generateAndUploadQRCode(barcode);
+
+            binTags.push({
+              company: companyId,
+              property: property._id,
+              propertySnapshot: {
+                propertyName: property.propertyName,
+                address: `${property.address.street}, ${property.address.city}`,
+              },
+              building: {
+                name: building.name,
+                order: building.buildingOrder,
+                address: building.address,
+                floor: building.floor,
+              },
+              unitNumber,
+              units: [{ unitNumber }],
+              barcode,
+              qrCodeImage,
+              type: "unit",
+              createdBy: currentUserId,
+            });
+          }
+
+          if (binTags.length) {
+            await BinTag.insertMany(binTags);
+          }
+        }
+      }
+
+      const mergedKeepIds = [
+        ...buildingIdsToAdd.map((id) => id.toString()),
+        ...Array.from(keepBuildingIds),
+      ];
+      const uniqueKeepIds = [...new Set(mergedKeepIds)];
+      property.buildings = toObjectIds(uniqueKeepIds);
+
+      const toRemove = await Building.find({
+        property: property._id,
+        _id: { $nin: property.buildings },
+      });
+
+      for (const b of toRemove) {
+        const imageKeys = (b.images || [])
+          .map((img) => extractS3KeyFromUrl(img?.url))
+          .filter(Boolean);
+        await deleteS3Objects(imageKeys);
+        await BinTag.deleteMany({
+          property: property._id,
+          "building.name": b.name,
+          "building.address": b.address,
+        });
+        await Building.deleteOne({ _id: b._id });
+      }
+    }
+
     let fields = [
       "customer",
       "propertyManager",
@@ -530,7 +846,12 @@ exports.updateProperty = async (req, res) => {
 
     await property.save();
 
-    res.json({ success: true, message: "Property updated successfully" });
+    res.json({
+      success: true,
+      message: "Property updated successfully",
+      updatedAt: property.updatedAt,
+      data: property,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -615,6 +936,116 @@ exports.updateBuildingFloor = async (req, res) => {
     );
 
     res.json({ success: true, message: "Building floor updated", data: building });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/* =====================================================
+   BULK ADD UNITS (PROPERTY + BUILDING)
+===================================================== */
+exports.bulkAddUnits = async (req, res) => {
+  try {
+    const { propertyId, buildingId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(propertyId)) {
+      return res.status(400).json({ success: false, message: "Invalid property id" });
+    }
+    if (!mongoose.Types.ObjectId.isValid(buildingId)) {
+      return res.status(400).json({ success: false, message: "Invalid building id" });
+    }
+
+    const propertyAccessQuery = await buildPropertyAccessQuery({
+      ...req,
+      params: { id: propertyId },
+    });
+    const property = await Property.findOne(propertyAccessQuery);
+    if (!property) {
+      return res.status(404).json({ success: false, message: "Property not found" });
+    }
+
+    const building = await Building.findById(buildingId);
+    if (!building || String(building.property) !== String(property._id)) {
+      return res.status(404).json({ success: false, message: "Building not found" });
+    }
+
+    const payloadUnits = normalizeUnitsPayload(req.body?.units);
+    if (!payloadUnits.length) {
+      return res.status(400).json({ success: false, message: "units are required" });
+    }
+
+    const existingUnits = Array.isArray(building.units) ? building.units : [];
+    const existingUnitSet = new Set(
+      existingUnits.map((u) => String(u.unitNumber || "").trim().toUpperCase())
+    );
+
+    const unitsToAdd = [];
+    for (const u of payloadUnits) {
+      const normalized = String(u.unitNumber).trim().toUpperCase();
+      if (!normalized || existingUnitSet.has(normalized)) continue;
+      existingUnitSet.add(normalized);
+      unitsToAdd.push({ unitNumber: u.unitNumber });
+    }
+
+    if (!unitsToAdd.length) {
+      return res.status(200).json({
+        success: true,
+        message: "No new units to add",
+        data: building,
+      });
+    }
+
+    building.units = [...existingUnits, ...unitsToAdd];
+    building.numberOfUnits = building.units.length;
+    await building.save();
+
+    const currentUserId = req.user?._id || req.user?.id || property.createdBy;
+    let bIndex = extractBuildingIndexFromUnitNumber(
+      existingUnits.find((u) => u.unitNumber)?.unitNumber
+    );
+    if (bIndex === null && typeof building.buildingOrder === "number") {
+      bIndex = building.buildingOrder;
+    }
+    if (bIndex === null) bIndex = 0;
+
+    const binTags = [];
+    for (let i = 0; i < unitsToAdd.length; i++) {
+      const unitNumber = unitsToAdd[i].unitNumber;
+      const parsedUIndex = extractUnitIndexFromUnitNumber(unitNumber);
+      const uIndex = parsedUIndex !== null ? parsedUIndex : existingUnits.length + i;
+      const barcode = generateBarcode(property._id, bIndex, uIndex);
+      const qrCodeImage = await generateAndUploadQRCode(barcode);
+
+      binTags.push({
+        company: property.company,
+        property: property._id,
+        propertySnapshot: {
+          propertyName: property.propertyName,
+          address: `${property.address.street}, ${property.address.city}`,
+        },
+        building: {
+          name: building.name,
+          order: building.buildingOrder,
+          address: building.address,
+          floor: building.floor,
+        },
+        unitNumber,
+        units: [{ unitNumber }],
+        barcode,
+        qrCodeImage,
+        type: "unit",
+        createdBy: currentUserId,
+      });
+    }
+
+    if (binTags.length) {
+      await BinTag.insertMany(binTags);
+    }
+
+    res.json({
+      success: true,
+      message: "Units added successfully",
+      data: building,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

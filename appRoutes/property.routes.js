@@ -63,6 +63,13 @@ router.patch(
   propertyController.updateBuildingFloor
 );
 
+// Bulk add units to a building
+router.post(
+  "/:propertyId/buildings/:buildingId/units/bulk",
+  adminManagerEmployeeAuth,
+  propertyController.bulkAddUnits
+);
+
 // Soft delete property
 router.delete("/:id", adminAuth, propertyController.deleteProperty);
 
