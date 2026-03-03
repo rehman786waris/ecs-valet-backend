@@ -55,6 +55,11 @@ router.put(
 
 // Toggle active/inactive
 router.patch("/:id/status", adminAuth, propertyController.togglePropertyStatus);
+router.post(
+  "/status/by-barcode",
+  adminManagerEmployeeAuth,
+  propertyController.togglePropertyStatusByBarcode
+);
 
 // Update building floor
 router.patch(

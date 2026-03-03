@@ -129,6 +129,7 @@ exports.createScanLog = async (req, res) => {
       location,
       snapshot: {
         propertyName: binTag.propertySnapshot?.propertyName,
+        buildingFloor: binTag.building?.floor || null,
         unitNumber: binTag.unitNumber,
         units: binTag.unitNumber
           ? [{ unitId, unitNumber: binTag.unitNumber }]

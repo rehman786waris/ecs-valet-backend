@@ -896,6 +896,67 @@ exports.togglePropertyStatus = async (req, res) => {
 };
 
 /* =====================================================
+   TOGGLE STATUS BY BARCODE (SCAN)
+===================================================== */
+exports.togglePropertyStatusByBarcode = async (req, res) => {
+  try {
+    const { barcode, isActive, status } = req.body;
+
+    if (!barcode) {
+      return res.status(400).json({
+        success: false,
+        message: "barcode is required",
+      });
+    }
+
+    const property = await Property.findOne({
+      propertyBarcode: String(barcode).trim(),
+      isDeleted: false,
+    }).select("_id company isActive propertyBarcode propertyName");
+
+    if (!property) {
+      return res.status(404).json({
+        success: false,
+        message: "Property not found for this barcode",
+      });
+    }
+
+    const hasAccess = await canAccessProperty(req, property);
+    if (!hasAccess) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied for this property",
+      });
+    }
+
+    if (isActive !== undefined) {
+      property.isActive = parseBoolean(isActive);
+    } else if (status !== undefined) {
+      const normalizedStatus = String(status).trim();
+      if (normalizedStatus !== "Active" && normalizedStatus !== "Inactive") {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid status. Use Active or Inactive",
+        });
+      }
+      property.isActive = normalizedStatus === "Active";
+    } else {
+      property.isActive = !property.isActive;
+    }
+
+    await property.save();
+
+    return res.json({
+      success: true,
+      message: `Property ${property.isActive ? "activated" : "inactivated"} successfully`,
+      data: property,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/* =====================================================
    UPDATE BUILDING FLOOR
 ===================================================== */
 exports.updateBuildingFloor = async (req, res) => {

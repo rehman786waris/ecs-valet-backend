@@ -56,6 +56,7 @@ const qrScanLogSchema = new mongoose.Schema(
 
     snapshot: {
       propertyName: String,
+      buildingFloor: { type: String, trim: true },
       unitNumber: String,
       units: [
         {
