@@ -2,28 +2,28 @@ const express = require("express");
 const router = express.Router();
 
 const taskController = require("../controllers/task.controller");
-const adminAuth = require("../middlewares/adminAuthMiddleware");
+const adminEmployeeAuth = require("../middlewares/adminEmployeeAuth");
 
 /* =====================================================
    TASK ROUTES
 ===================================================== */
 
 // Create task
-router.post("/", adminAuth, taskController.createTask);
+router.post("/", adminEmployeeAuth, taskController.createTask);
 
 // Get all tasks
-router.get("/", adminAuth, taskController.getTasks);
+router.get("/", adminEmployeeAuth, taskController.getTasks);
 
 // Get task by ID
-router.get("/:id", adminAuth, taskController.getTaskById);
+router.get("/:id", adminEmployeeAuth, taskController.getTaskById);
 
 // Update task
-router.put("/:id", adminAuth, taskController.updateTask);
+router.put("/:id", adminEmployeeAuth, taskController.updateTask);
 
 // Enable / Disable task
-router.patch("/:id/status", adminAuth, taskController.toggleTaskStatus);
+router.patch("/:id/status", adminEmployeeAuth, taskController.toggleTaskStatus);
 
 // Soft delete task
-router.delete("/:id", adminAuth, taskController.deleteTask);
+router.delete("/:id", adminEmployeeAuth, taskController.deleteTask);
 
 module.exports = router;

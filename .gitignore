@@ -1,8 +1,7 @@
 node_modules
-.env
-.env.*
 dist
 build
 logs
 coverage
 .DS_Store
+config.bat

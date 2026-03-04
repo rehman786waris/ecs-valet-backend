@@ -44,10 +44,36 @@ const taskSchema = new mongoose.Schema(
       index: true,
     },
 
+    weekDays: {
+      type: [
+        {
+          type: String,
+          enum: [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+          ],
+        },
+      ],
+      default: [],
+    },
+
     /* ================= RELATIONS ================= */
+    taskOwnerType: {
+      type: String,
+      enum: ["User", "Employee"],
+      default: "User",
+      required: true,
+      index: true,
+    },
+
     taskOwner: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+      refPath: "taskOwnerType",
       required: true,
       index: true,
     },
@@ -92,9 +118,17 @@ const taskSchema = new mongoose.Schema(
       index: true,
     },
 
+    createdByType: {
+      type: String,
+      enum: ["User", "Employee"],
+      default: "User",
+      required: true,
+      index: true,
+    },
+
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+      refPath: "createdByType",
       required: true,
       index: true,
     },

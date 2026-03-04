@@ -10,6 +10,16 @@ const uploadEmployeeAvatar = require("../middlewares/uploadEmployeeAvatarS3");
 // EMPLOYEE AUTH
 // ======================
 router.post("/login", employeeController.loginEmployee);
+router.post(
+  "/change-password",
+  adminManagerEmployeeAuth,
+  employeeController.changePassword
+);
+router.post(
+  "/logout",
+  adminManagerEmployeeAuth,
+  employeeController.logoutEmployee
+);
 
 // ======================
 // ADMIN ACTIONS

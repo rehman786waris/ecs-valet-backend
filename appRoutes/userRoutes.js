@@ -50,6 +50,8 @@ router.post(
   validate(changePasswordSchema),
   userController.changePassword
 );
+// Logout (invalidate tokens)
+router.post("/logout", auth, userController.logout);
 
 
 // =====================================================

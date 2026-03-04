@@ -16,9 +16,26 @@ const normalizeEmployeeProperties = (payload) => {
   }
 };
 
+const normalizeEmployeeMobile = (payload) => {
+  if (!payload) return;
+  if (!payload.mobile && payload.phone) {
+    payload.mobile = payload.phone;
+  }
+};
+
 /* ================= PICK EMPLOYEE (SAFE RESPONSE) ================= */
 const pickEmployee = (employee) => {
   if (!employee) return null;
+
+  const reportingManager = employee.reportingManager
+    ? {
+        id: employee.reportingManager._id || employee.reportingManager,
+        name:
+          employee.reportingManager.firstName || employee.reportingManager.lastName
+            ? `${employee.reportingManager.firstName || ""} ${employee.reportingManager.lastName || ""}`.trim()
+            : undefined,
+      }
+    : null;
 
   return {
     id: employee._id,
@@ -26,12 +43,14 @@ const pickEmployee = (employee) => {
     lastName: employee.lastName,
     email: employee.email,
     username: employee.username,
-    phone: employee.phone,
+    mobile: employee.mobile,
+    address: employee.address,
+    timeZone: employee.timeZone,
     profileImage: employee.profileImage || null,
     role: employee.role,
     property: employee.property || employee.properties?.[0] || null,
     properties: employee.properties || (employee.property ? [employee.property] : []),
-    reportingManager: employee.reportingManager,
+    reportingManager,
     isActive: employee.isActive,
     lastLogin: employee.lastLogin,
     createdAt: employee.createdAt,
@@ -43,6 +62,7 @@ const pickEmployee = (employee) => {
 exports.createEmployee = async (req, res) => {
   try {
     const { password, ...data } = req.body;
+    normalizeEmployeeMobile(data);
 
     if (!password) {
       return res.status(400).json({
@@ -166,6 +186,89 @@ exports.loginEmployee = async (req, res) => {
   }
 };
 
+/* ================= CHANGE PASSWORD (EMPLOYEE) ================= */
+exports.changePassword = async (req, res) => {
+  try {
+    if (req.userType !== "EMPLOYEE") {
+      return res.status(403).json({
+        success: false,
+        message: "Insufficient permissions",
+      });
+    }
+
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "currentPassword and newPassword are required",
+      });
+    }
+
+    const employee = await Employee.findById(req.user._id).select("+passwordHash");
+    if (!employee || employee.isDeleted) {
+      return res.status(404).json({
+        success: false,
+        message: "Employee not found",
+      });
+    }
+
+    const isMatch = await employee.comparePassword(currentPassword);
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: "Current password is incorrect",
+      });
+    }
+
+    employee.passwordHash = newPassword;
+    employee.tokenVersion += 1;
+    await employee.save();
+
+    return res.json({
+      success: true,
+      message: "Password updated successfully",
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+    });
+  }
+};
+
+/* ================= LOGOUT EMPLOYEE ================= */
+exports.logoutEmployee = async (req, res) => {
+  try {
+    if (req.userType !== "EMPLOYEE") {
+      return res.status(403).json({
+        success: false,
+        message: "Insufficient permissions",
+      });
+    }
+
+    const employee = await Employee.findById(req.user._id);
+    if (!employee || employee.isDeleted) {
+      return res.status(404).json({
+        success: false,
+        message: "Employee not found",
+      });
+    }
+
+    employee.tokenVersion += 1;
+    await employee.save();
+
+    return res.json({
+      success: true,
+      message: "Logged out successfully",
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+    });
+  }
+};
+
 /* ================= GET ALL EMPLOYEES (ADMIN) ================= */
 exports.getEmployees = async (req, res) => {
   const employees = await Employee.find({ isDeleted: false })
@@ -188,8 +291,6 @@ exports.getEmployeeById = async (req, res) => {
     _id: req.params.id,
     isDeleted: false,
   })
-    .populate("property")
-    .populate("properties")
     .populate("role")
     .populate("reportingManager")
     .select("-passwordHash");
@@ -211,6 +312,7 @@ exports.getEmployeeById = async (req, res) => {
 exports.updateEmployee = async (req, res) => {
   try {
     req.body = req.body || {}; // ✅ FIX
+    normalizeEmployeeMobile(req.body);
 
     const employee = await Employee.findOne({
       _id: req.params.id,

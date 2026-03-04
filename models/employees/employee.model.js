@@ -30,6 +30,11 @@ const employeeSchema = new mongoose.Schema(
       trim: true,
     },
 
+    address: {
+      type: String,
+      trim: true,
+    },
+
     passwordHash: {
       type: String,
       required: true,

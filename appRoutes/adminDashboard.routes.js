@@ -1,7 +1,7 @@
 const router = require("express").Router();
-const adminAuth = require("../middlewares/adminAuthMiddleware");
+const adminEmployeeAuth = require("../middlewares/adminEmployeeAuth");
 const controller = require("../controllers/adminDashboard.controller");
 
-router.get("/", adminAuth, controller.getAdminDashboard);
+router.get("/", adminEmployeeAuth, controller.getAdminDashboard);
 
 module.exports = router;
